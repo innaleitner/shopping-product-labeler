@@ -1,0 +1,670 @@
+/**
+ * Multi-Category Product Labeling Script for Merchant Center
+ * Runs as scheduled to categorize ALL products based on 30-day performance
+ * 
+ * LABEL CATEGORIES:
+ * - ROAS > 3.2 → "Top Sellers"
+ * - ROAS 2.5-3.2 → "Mid Sellers"
+ * - 0 cost OR no Google Ads activity → "Zombies"
+ * - All others → "Others"
+ */
+
+// ============================================
+// CONFIGURATION
+// ============================================
+var CONFIG = {
+  MERCHANT_CENTER_ID: 'YOUR_MERCHANT_CENTER_ID',
+  SPREADSHEET_URL: 'YOUR_GOOGLE_SHEET_URL',
+  SHEET_NAME: 'Product Labels',  // Name of the sheet tab where product data will be written, name it as you wish in the Google Sheet and copy the name here
+  DRY_RUN: true, // Set to false to go live
+  
+  // Email settings
+  EMAIL_RECIPIENT: 'your.email@example.com', // Your email address
+  SEND_EMAIL: true, // Set to false to disable email notifications
+  
+  // Custom label field to use (customLabel0, customLabel1, customLabel2, customLabel3, or customLabel4)
+  CUSTOM_LABEL: 'customLabel2',
+  
+  // Label thresholds
+  TOP_SELLER_ROAS: 3.2,
+  MID_SELLER_ROAS_MIN: 2.5,
+  MID_SELLER_ROAS_MAX: 3.2,
+  
+  // Label values
+  LABEL_TOP_SELLER: 'Top Sellers',
+  LABEL_MID_SELLER: 'Mid Sellers',
+  LABEL_ZOMBIE: 'Zombies',
+  LABEL_OTHER: 'Others',
+  
+  // Market settings
+  CHANNEL: 'online',
+  CONTENT_LANGUAGE: 'de',
+  TARGET_COUNTRY: 'DE',
+  
+  DAYS_BACK: 30
+};
+
+// ============================================
+// MAIN FUNCTION
+// ============================================
+function main() {
+  Logger.log('=== Product Labeling Script ===');
+  Logger.log('Date Range: Last ' + CONFIG.DAYS_BACK + ' days');
+  Logger.log('Custom Label Field: ' + CONFIG.CUSTOM_LABEL);
+  Logger.log('');
+  
+  var startTime = new Date();
+  
+  try {
+    // Step 1: Get ALL products from Merchant Center
+    var allMCProducts = getAllProductsFromMC();
+    Logger.log('Total products in Merchant Center: ' + Object.keys(allMCProducts).length);
+    
+    // Step 2: Get performance data from Google Ads
+    var performanceData = getPerformanceFromGoogleAds();
+    Logger.log('Products with Google Ads activity: ' + Object.keys(performanceData).length);
+    
+    // Step 3: Merge MC products with performance data
+    var mergedProducts = mergeProductsWithPerformance(allMCProducts, performanceData);
+    Logger.log('');
+    
+    // Step 4: Categorize products
+    var categorizedProducts = categorizeProducts(mergedProducts);
+    Logger.log('Product categories:');
+    Logger.log('  - Top Sellers: ' + categorizedProducts.topSellers.length);
+    Logger.log('  - Mid Sellers: ' + categorizedProducts.midSellers.length);
+    Logger.log('  - Zombies: ' + categorizedProducts.zombies.length);
+    Logger.log('  - Others: ' + categorizedProducts.others.length);
+    
+    var updateResults = null;
+    
+    if (!CONFIG.DRY_RUN) {
+      // Step 5: Get current labels from Merchant Center
+      var currentLabels = getCurrentLabelsFromMC(allMCProducts);
+      Logger.log('');
+      Logger.log('Currently labeled in MC: ' + Object.keys(currentLabels).length + ' products');
+      
+      // Step 6: Calculate changes needed
+      var changes = calculateLabelChanges(categorizedProducts, currentLabels);
+      Logger.log('');
+      Logger.log('Changes needed: ' + changes.toUpdate.length + ' products');
+      Logger.log('  - Already correct: ' + changes.alreadyCorrect);
+      
+      // Step 7: Apply changes
+      if (changes.toUpdate.length > 0) {
+        Logger.log('');
+        updateResults = updateProductLabels(changes.toUpdate);
+      } else {
+        Logger.log('');
+        Logger.log('No changes needed - all labels are up to date!');
+        updateResults = {
+          successCount: 0,
+          errorCount: 0,
+          message: 'No changes needed'
+        };
+      }
+    } else {
+      Logger.log('');
+      Logger.log('DRY RUN MODE - No changes made to Merchant Center');
+    }
+    
+    // Step 8: Export to Google Sheet
+    writeToGoogleSheet(categorizedProducts);
+    
+    // Step 9: Send email summary
+    if (CONFIG.SEND_EMAIL) {
+      sendEmailSummary(categorizedProducts, updateResults, startTime);
+    }
+    
+    Logger.log('');
+    Logger.log('=== Script completed successfully ===');
+    
+  } catch (e) {
+    Logger.log('');
+    Logger.log('ERROR: ' + e.message);
+    Logger.log('Stack: ' + e.stack);
+    
+    // Send error email
+    if (CONFIG.SEND_EMAIL) {
+      sendErrorEmail(e, startTime);
+    }
+  }
+}
+
+// ============================================
+// GET ALL PRODUCTS FROM MERCHANT CENTER
+// ============================================
+function getAllProductsFromMC() {
+  var allProducts = {};
+  
+  try {
+    var pageToken;
+    var totalFetched = 0;
+    
+    Logger.log('Fetching all products from Merchant Center...');
+    
+    do {
+      var response = ShoppingContent.Products.list(CONFIG.MERCHANT_CENTER_ID, {
+        maxResults: 250,
+        pageToken: pageToken
+      });
+      
+      if (response.resources) {
+        for (var i = 0; i < response.resources.length; i++) {
+          var product = response.resources[i];
+          var parts = product.id.split(':');
+          var offerId = parts[parts.length - 1];
+          
+          allProducts[offerId] = {
+            itemId: offerId,
+            productId: product.id,
+            title: product.title || 'Unknown Product',
+            currentLabel: product[CONFIG.CUSTOM_LABEL] || ''
+          };
+        }
+        totalFetched += response.resources.length;
+      }
+      
+      pageToken = response.nextPageToken;
+      
+      if (pageToken) {
+        Utilities.sleep(100);
+      }
+      
+      // Progress indicator
+      if (totalFetched % 500 === 0) {
+        Logger.log('  Fetched ' + totalFetched + ' products...');
+      }
+      
+    } while (pageToken);
+    
+    Logger.log('Completed: Fetched ' + totalFetched + ' products from MC');
+    
+  } catch (e) {
+    Logger.log('ERROR fetching products from MC: ' + e.message);
+    throw e;
+  }
+  
+  return allProducts;
+}
+
+// ============================================
+// GET PERFORMANCE DATA FROM GOOGLE ADS
+// ============================================
+function getPerformanceFromGoogleAds() {
+  var performanceMap = {};
+  
+  Logger.log('Fetching performance data from Google Ads...');
+  
+  // Query: Get performance metrics
+  var performanceQuery = 
+    'SELECT ' +
+    '  segments.product_item_id, ' +
+    '  metrics.impressions, ' +
+    '  metrics.conversions_value, ' +
+    '  metrics.cost_micros ' +
+    'FROM shopping_performance_view ' +
+    'WHERE segments.date DURING LAST_30_DAYS';
+  
+  var report = AdsApp.report(performanceQuery);
+  var rows = report.rows();
+  
+  while (rows.hasNext()) {
+    var row = rows.next();
+    var itemId = row['segments.product_item_id'];
+    var impressions = parseInt(row['metrics.impressions']) || 0;
+    var convValue = parseFloat(row['metrics.conversions_value']) || 0;
+    var costMicros = parseFloat(row['metrics.cost_micros']) || 0;
+    
+    if (!performanceMap[itemId]) {
+      performanceMap[itemId] = {
+        impressions: 0,
+        conversionValue: 0,
+        cost: 0
+      };
+    }
+    
+    performanceMap[itemId].impressions += impressions;
+    performanceMap[itemId].conversionValue += convValue;
+    performanceMap[itemId].cost += (costMicros / 1000000);
+  }
+  
+  Logger.log('Fetched performance for ' + Object.keys(performanceMap).length + ' products from Google Ads');
+  
+  return performanceMap;
+}
+
+// ============================================
+// MERGE MC PRODUCTS WITH PERFORMANCE DATA
+// ============================================
+function mergeProductsWithPerformance(allMCProducts, performanceData) {
+  var mergedProducts = {};
+  
+  Logger.log('Merging products with performance data...');
+  
+  for (var itemId in allMCProducts) {
+    var mcProduct = allMCProducts[itemId];
+    var performance = performanceData[itemId];
+    
+    if (performance) {
+      // Product has Google Ads activity
+      mergedProducts[itemId] = {
+        itemId: itemId,
+        title: mcProduct.title,
+        impressions: performance.impressions,
+        conversionValue: performance.conversionValue,
+        cost: performance.cost,
+        roas: performance.cost > 0 ? performance.conversionValue / performance.cost : 0
+      };
+    } else {
+      // Product has NO Google Ads activity
+      mergedProducts[itemId] = {
+        itemId: itemId,
+        title: mcProduct.title,
+        impressions: 0,
+        conversionValue: 0,
+        cost: 0,
+        roas: 0
+      };
+    }
+  }
+  
+  Logger.log('Merged ' + Object.keys(mergedProducts).length + ' products');
+  
+  return mergedProducts;
+}
+
+// ============================================
+// CATEGORIZE PRODUCTS BY LABEL
+// ============================================
+function categorizeProducts(productPerformance) {
+  var topSellers = [];
+  var midSellers = [];
+  var zombies = [];
+  var others = [];
+  
+  for (var itemId in productPerformance) {
+    var product = productPerformance[itemId];
+    
+    // Ensure title exists
+    if (!product.title) {
+      product.title = 'Unknown Product';
+    }
+    
+    // Determine label based on criteria
+    var label;
+    
+    if (product.cost === 0) {
+      // Zero cost = Zombie (includes products with no Google Ads activity)
+      label = CONFIG.LABEL_ZOMBIE;
+      zombies.push(Object.assign({}, product, { label: label }));
+      
+    } else if (product.roas > CONFIG.TOP_SELLER_ROAS) {
+      // ROAS > 3.2 = Top Seller
+      label = CONFIG.LABEL_TOP_SELLER;
+      topSellers.push(Object.assign({}, product, { label: label }));
+      
+    } else if (product.roas >= CONFIG.MID_SELLER_ROAS_MIN && product.roas <= CONFIG.MID_SELLER_ROAS_MAX) {
+      // ROAS 2.5-3.2 = Mid Seller
+      label = CONFIG.LABEL_MID_SELLER;
+      midSellers.push(Object.assign({}, product, { label: label }));
+      
+    } else {
+      // Everything else = Others
+      label = CONFIG.LABEL_OTHER;
+      others.push(Object.assign({}, product, { label: label }));
+    }
+  }
+  
+  // Sort each category (with safe comparison)
+  topSellers.sort(function(a, b) { return b.roas - a.roas; });
+  midSellers.sort(function(a, b) { return b.roas - a.roas; });
+  others.sort(function(a, b) { return b.roas - a.roas; });
+  
+  // Sort zombies by title (safe)
+  zombies.sort(function(a, b) { 
+    var titleA = (a.title || '').toLowerCase();
+    var titleB = (b.title || '').toLowerCase();
+    if (titleA < titleB) return -1;
+    if (titleA > titleB) return 1;
+    return 0;
+  });
+  
+  return {
+    topSellers: topSellers,
+    midSellers: midSellers,
+    zombies: zombies,
+    others: others,
+    all: topSellers.concat(midSellers, zombies, others)
+  };
+}
+
+// ============================================
+// GET CURRENT LABELS FROM MERCHANT CENTER
+// ============================================
+function getCurrentLabelsFromMC(allMCProducts) {
+  var currentLabels = {};
+  
+  // We already have current labels from allMCProducts
+  for (var itemId in allMCProducts) {
+    currentLabels[itemId] = {
+      productId: allMCProducts[itemId].productId,
+      currentLabel: allMCProducts[itemId].currentLabel
+    };
+  }
+  
+  return currentLabels;
+}
+
+// ============================================
+// CALCULATE LABEL CHANGES
+// ============================================
+function calculateLabelChanges(categorizedProducts, currentLabels) {
+  var toUpdate = [];
+  var alreadyCorrect = 0;
+  
+  // Check all categorized products
+  for (var i = 0; i < categorizedProducts.all.length; i++) {
+    var product = categorizedProducts.all[i];
+    var currentLabel = currentLabels[product.itemId] ? currentLabels[product.itemId].currentLabel : '';
+    
+    // If label needs updating
+    if (currentLabel !== product.label) {
+      toUpdate.push({
+        itemId: product.itemId,
+        title: product.title,
+        currentLabel: currentLabel,
+        newLabel: product.label,
+        roas: product.roas,
+        impressions: product.impressions
+      });
+    } else {
+      alreadyCorrect++;
+    }
+  }
+  
+  return {
+    toUpdate: toUpdate,
+    alreadyCorrect: alreadyCorrect
+  };
+}
+
+// ============================================
+// UPDATE PRODUCT LABELS IN MC
+// ============================================
+function updateProductLabels(products) {
+  Logger.log('Updating labels for ' + products.length + ' products...');
+  
+  var successCount = 0;
+  var errorCount = 0;
+  var errors = [];
+  
+  for (var i = 0; i < products.length; i++) {
+    var product = products[i];
+    
+    try {
+      var resource = {};
+      resource[CONFIG.CUSTOM_LABEL] = product.newLabel;
+      
+      var productId = CONFIG.CHANNEL + ':' + 
+                      CONFIG.CONTENT_LANGUAGE + ':' + 
+                      CONFIG.TARGET_COUNTRY + ':' + 
+                      product.itemId;
+      
+      ShoppingContent.Products.patch(
+        resource,
+        CONFIG.MERCHANT_CENTER_ID,
+        productId
+      );
+      
+      successCount++;
+      
+      if ((i + 1) % 25 === 0) {
+        Logger.log('  Progress: ' + (i + 1) + '/' + products.length);
+      }
+      
+    } catch (e) {
+      Logger.log('  ERROR: ' + product.itemId + ' - ' + e.message);
+      errorCount++;
+      errors.push({
+        itemId: product.itemId,
+        error: e.message
+      });
+    }
+    
+    // Rate limiting
+    if ((i + 1) % 50 === 0) {
+      Utilities.sleep(1000);
+    }
+  }
+  
+  Logger.log('');
+  Logger.log('Update complete:');
+  Logger.log('  - Success: ' + successCount);
+  Logger.log('  - Errors: ' + errorCount);
+  
+  if (errors.length > 0 && errors.length <= 10) {
+    Logger.log('');
+    Logger.log('Error details:');
+    for (var i = 0; i < errors.length; i++) {
+      Logger.log('  ' + errors[i].itemId + ': ' + errors[i].error);
+    }
+  }
+  
+  return {
+    successCount: successCount,
+    errorCount: errorCount,
+    errors: errors
+  };
+}
+
+// ============================================
+// WRITE TO GOOGLE SHEET
+// ============================================
+function writeToGoogleSheet(categorizedProducts) {
+  try {
+    var spreadsheet = SpreadsheetApp.openByUrl(CONFIG.SPREADSHEET_URL);
+    var sheet = spreadsheet.getSheetByName(CONFIG.SHEET_NAME);
+    
+    if (!sheet) {
+      sheet = spreadsheet.insertSheet(CONFIG.SHEET_NAME);
+    } else {
+      sheet.clear();
+    }
+    
+    // Get readable label name for header
+    var labelHeaderName = CONFIG.CUSTOM_LABEL.replace('customLabel', 'custom_label_');
+    
+    // Prepare main data
+    var data = [
+      ['ID', labelHeaderName, 'ROAS', 'Impressions', 'Conv. Value (€)', 'Cost (€)', 'Product Title']
+    ];
+    
+    // Add all products
+    for (var i = 0; i < categorizedProducts.all.length; i++) {
+      var p = categorizedProducts.all[i];
+      data.push([
+        p.itemId,
+        p.label,
+        p.roas.toFixed(2),
+        p.impressions,
+        p.conversionValue.toFixed(2),
+        p.cost.toFixed(2),
+        p.title
+      ]);
+    }
+    
+    // Write main data
+    sheet.getRange(1, 1, data.length, 7).setValues(data);
+    
+    // Format main header
+    var headerRange = sheet.getRange(1, 1, 1, 7);
+    headerRange.setFontWeight('bold');
+    headerRange.setBackground('#4285F4');
+    headerRange.setFontColor('#FFFFFF');
+    headerRange.setFontSize(11);
+    
+    // Auto-resize columns
+    for (var col = 1; col <= 7; col++) {
+      sheet.autoResizeColumn(col);
+    }
+    
+    // Format number columns
+    if (data.length > 1) {
+      sheet.getRange(2, 3, data.length - 1, 1).setNumberFormat('#,##0.00'); // ROAS
+      sheet.getRange(2, 4, data.length - 1, 1).setNumberFormat('#,##0'); // Impressions
+      sheet.getRange(2, 5, data.length - 1, 2).setNumberFormat('#,##0.00 €'); // Conv Value & Cost
+    }
+    
+    Logger.log('Google Sheet updated with ' + categorizedProducts.all.length + ' products');
+    
+  } catch (e) {
+    Logger.log('ERROR writing to sheet: ' + e.message);
+    throw e;
+  }
+}
+
+// ============================================
+// SEND EMAIL SUMMARY
+// ============================================
+function sendEmailSummary(categorizedProducts, updateResults, startTime) {
+  try {
+    var runDate = Utilities.formatDate(startTime, 'Europe/Berlin', 'dd.MM.yyyy HH:mm:ss');
+    
+    var subject = 'Product Labeling Script - Summary (' + runDate + ')';
+    
+    // Build email body
+    var body = '';
+    body += 'SUMMARY\n';
+    body += '=======\n\n';
+    body += 'Last Run: ' + runDate + '\n';
+    body += 'Mode: ' + (CONFIG.DRY_RUN ? 'DRY RUN' : 'LIVE') + '\n\n';
+    body += 'Total Products: ' + categorizedProducts.all.length + '\n\n';
+    body += 'Top Sellers: ' + categorizedProducts.topSellers.length + '\n';
+    body += '  (ROAS > ' + CONFIG.TOP_SELLER_ROAS + ')\n\n';
+    body += 'Mid Sellers: ' + categorizedProducts.midSellers.length + '\n';
+    body += '  (ROAS ' + CONFIG.MID_SELLER_ROAS_MIN + '-' + CONFIG.MID_SELLER_ROAS_MAX + ')\n\n';
+    body += 'Zombies: ' + categorizedProducts.zombies.length + '\n';
+    body += '  (Cost = 0)\n\n';
+    body += 'Others: ' + categorizedProducts.others.length + '\n\n';
+    body += 'Lookback: ' + CONFIG.DAYS_BACK + ' days\n';
+    
+    // Add update results if not dry run
+    if (updateResults && !CONFIG.DRY_RUN) {
+      body += '\n';
+      body += '=======\n';
+      body += 'UPDATE RESULTS\n';
+      body += '=======\n\n';
+      
+      if (updateResults.message) {
+        body += updateResults.message + '\n';
+      } else {
+        body += 'Products Updated: ' + updateResults.successCount + '\n';
+        body += 'Errors: ' + updateResults.errorCount + '\n';
+        
+        if (updateResults.errorCount > 0 && updateResults.errors && updateResults.errors.length > 0) {
+          body += '\nError Details (first 5):\n';
+          for (var i = 0; i < Math.min(5, updateResults.errors.length); i++) {
+            body += '  - ' + updateResults.errors[i].itemId + ': ' + updateResults.errors[i].error + '\n';
+          }
+        }
+      }
+    }
+    
+    // Add sheet link
+    body += '\n';
+    body += '=======\n';
+    body += 'Google Sheet: ' + CONFIG.SPREADSHEET_URL + '\n';
+    
+    // Send email
+
+    
+    MailApp.sendEmail({
+      to: CONFIG.EMAIL_RECIPIENT,
+      subject: subject,
+      body: body
+    });
+    
+    Logger.log('Email sent to: ' + CONFIG.EMAIL_RECIPIENT);
+    
+  } catch (e) {
+    Logger.log('ERROR sending email: ' + e.message);
+  }
+}
+
+// ============================================
+// SEND ERROR EMAIL
+// ============================================
+function sendErrorEmail(error, startTime) {
+  try {
+    var runDate = Utilities.formatDate(startTime, 'Europe/Berlin', 'dd.MM.yyyy HH:mm:ss');
+    
+    var subject = 'Product Labeling Script - ERROR (' + runDate + ')';
+    
+    var body = '';
+    body += 'SCRIPT ERROR\n';
+    body += '============\n\n';
+    body += 'The product labeling script encountered an error and did not complete successfully.\n\n';
+    body += 'Error Time: ' + runDate + '\n';
+    body += 'Error Message: ' + error.message + '\n\n';
+    body += 'Stack Trace:\n';
+    body += error.stack + '\n\n';
+    body += 'Please check the Google Ads script logs for more details.\n';
+    
+    MailApp.sendEmail({
+      to: CONFIG.EMAIL_RECIPIENT,
+      subject: subject,
+      body: body
+    });
+    
+    Logger.log('Error email sent to: ' + CONFIG.EMAIL_RECIPIENT);
+    
+  } catch (e) {
+    Logger.log('ERROR sending error email: ' + e.message);
+  }
+}
+
+// ============================================
+// PREVIEW FUNCTION
+// ============================================
+function preview() {
+  Logger.log('=== PREVIEW MODE ===');
+  Logger.log('');
+  
+  var allMCProducts = getAllProductsFromMC();
+  Logger.log('Total MC products: ' + Object.keys(allMCProducts).length);
+  
+  var performanceData = getPerformanceFromGoogleAds();
+  Logger.log('Products with Google Ads activity: ' + Object.keys(performanceData).length);
+  
+  var mergedProducts = mergeProductsWithPerformance(allMCProducts, performanceData);
+  var categorizedProducts = categorizeProducts(mergedProducts);
+  
+  Logger.log('');
+  Logger.log('Product Distribution:');
+  Logger.log('  - Top Sellers: ' + categorizedProducts.topSellers.length);
+  Logger.log('  - Mid Sellers: ' + categorizedProducts.midSellers.length);
+  Logger.log('  - Zombies: ' + categorizedProducts.zombies.length);
+  Logger.log('  - Others: ' + categorizedProducts.others.length);
+  Logger.log('');
+  
+  if (categorizedProducts.topSellers.length > 0) {
+    Logger.log('Sample Top Sellers (top 5):');
+    for (var i = 0; i < Math.min(5, categorizedProducts.topSellers.length); i++) {
+      var p = categorizedProducts.topSellers[i];
+      Logger.log('  ' + (i + 1) + '. ' + p.itemId + ' | ROAS: ' + p.roas.toFixed(2));
+    }
+  }
+  
+  if (categorizedProducts.zombies.length > 0) {
+    Logger.log('');
+    Logger.log('Sample Zombies (first 5):');
+    for (var i = 0; i < Math.min(5, categorizedProducts.zombies.length); i++) {
+      var p = categorizedProducts.zombies[i];
+      Logger.log('  ' + (i + 1) + '. ' + p.itemId + ' | Cost: €0.00');
+    }
+  }
+  
+  Logger.log('');
+  Logger.log('Configure spreadsheet and email, then run main() to proceed');
+}
