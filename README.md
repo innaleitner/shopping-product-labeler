@@ -42,13 +42,13 @@ Enable the API: Inside the script editor, click "Services" (left sidebar), find 
 𝗦𝘁𝗲𝗽 𝟰: 𝗖𝗼𝗻𝗳𝗶𝗴𝘂𝗿𝗮𝘁𝗶𝗼𝗻
 Edit the CONFIG section at the top of the script:
 
-MERCHANT_CENTER_ID: Your MC ID from Step 2
-SPREADSHEET_URL: The link from Step 1
-EMAIL_RECIPIENT: Your email address
-CUSTOM_LABEL: Which label to use (customLabel0-4, default is customLabel2)
-Thresholds: Adjust ROAS thresholds if needed (default: Top Sellers > 3.2, Mid Sellers 2.5-3.2)
-Market Settings: Set CONTENT_LANGUAGE and TARGET_COUNTRY to match your feed (e.g., 'de' and 'DE' for Germany)
-Lookback window to calculate ROAS: default is 30 days, change as you like
+- MERCHANT_CENTER_ID: Your MC ID from Step 2
+- SPREADSHEET_URL: The link from Step 1
+- EMAIL_RECIPIENT: Your email address
+- CUSTOM_LABEL: Which label to use (customLabel0-4, default is customLabel2)
+- Thresholds: Adjust ROAS thresholds if needed (default: Top Sellers > 3.2, Mid Sellers 2.5-3.2)
+- Market Settings: Set CONTENT_LANGUAGE and TARGET_COUNTRY to match your feed (e.g., 'de' and 'DE' for Germany)
+- Lookback window to calculate ROAS: default is 30 days, change as you like
 
 Keep DRY_RUN: true for your first test run.
 
