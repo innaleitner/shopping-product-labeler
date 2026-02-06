@@ -50,7 +50,7 @@ Edit the CONFIG section at the top of the script:
 - Market Settings: Set CONTENT_LANGUAGE and TARGET_COUNTRY to match your feed (e.g., 'de' and 'DE' for Germany)
 - Lookback window to calculate ROAS: default is 30 days, change as you like
 
-Keep DRY_RUN: true for your first test run.
+Keep DRY_RUN: this ensures the script updates Google sheet (your supplemental feed)
 
 𝗦𝘁𝗲𝗽 𝟱: 𝗧𝗲𝘀𝘁 𝗥𝘂𝗻
 
@@ -59,12 +59,13 @@ Authorize when prompted (grant permissions for Ads, Merchant Center, Sheets, and
 Check Logs to verify it worked: you should see product counts for each label.
 Check your email and Google Sheet - both should have the summary.
 
-If everything looks good, change DRY_RUN: false in the CONFIG section.
-
 𝗦𝘁𝗲𝗽 𝟲: 𝗦𝗰𝗵𝗲𝗱𝘂𝗹𝗲 & 𝗔𝘂𝘁𝗼𝗺𝗮𝘁𝗲
 
 Click Create schedule (clock icon in the script editor).
 Set frequency to Every 2 weeks, pick a day (e.g., Monday), and time (e.g., 6 AM).
 Save the schedule.
 
-The script will now automatically label all your products:
+𝗦𝘁𝗲𝗽 7: 𝗦𝗰𝗵𝗲𝗱𝘂𝗹𝗲 & 𝗔𝘂𝘁𝗼𝗺𝗮𝘁𝗲
+Attach the created Google Sheet to your Main Product feed as Supplemental feed.
+
+
